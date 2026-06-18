@@ -1,0 +1,45 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Fargate task definition for a Spring Boot service
+
+Parameters:
+  ImageUri: { Type: String, Description: ECR image URI e.g. 123456789.dkr.ecr.us-east-1.amazonaws.com/delivery:latest }
+
+Resources:
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/delivery
+      RetentionInDays: 7
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: delivery-task
+      # CPU and Memory for Fargate must be from valid combinations:
+      # 256 CPU  → 512MB – 2GB memory
+      # 512 CPU  → 1GB  – 4GB memory
+      # 1024 CPU → 2GB  – 8GB memory
+      Cpu: "512"       # 0.5 vCPU
+      Memory: "1024"   # 1 GB
+      NetworkMode: awsvpc          # required for Fargate — each task gets its own ENI
+      RequiresCompatibilities: [FARGATE]
+      ExecutionRoleArn: !Sub arn:aws:iam::${AWS::AccountId}:role/ecsTaskExecutionRole
+      ContainerDefinitions:
+        - Name: delivery-app
+          Image: !Ref ImageUri
+          PortMappings:
+            - ContainerPort: 8080
+          Environment:
+            - Name: SPRING_PROFILES_ACTIVE
+              Value: prod
+          # CloudWatch log driver — streams stdout/stderr to CloudWatch Logs
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: /ecs/delivery
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: delivery
+
+Outputs:
+  TaskDefinitionArn: { Value: !Ref TaskDefinition }

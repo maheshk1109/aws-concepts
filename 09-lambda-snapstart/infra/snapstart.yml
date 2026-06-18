@@ -1,0 +1,25 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Resources:
+  SnapStartFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: snapstart-order-processor
+      Runtime: java21          # SnapStart only supported on java17 / java21
+      Handler: com.example.lambda.SnapStartHandler::handleRequest
+      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/lambda-execution-role
+      MemorySize: 512
+      Timeout: 30
+      Code:
+        S3Bucket: my-deployment-bucket
+        S3Key: lambda/snapstart-handler.jar
+      SnapStart:
+        ApplyOn: PublishedVersions   # does NOT apply to $LATEST
+
+  # SnapStart requires a published version — $LATEST is not snapshotted
+  FunctionVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref SnapStartFunction
+
+Outputs:
+  VersionArn: { Value: !Ref FunctionVersion }

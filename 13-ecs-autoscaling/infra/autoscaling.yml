@@ -1,0 +1,66 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Target tracking auto scaling on ECS service — SSM parameter wiring
+
+# ── SSM Parameter wiring explained ───────────────────────────────────────────
+# Instead of hardcoding DesiredCount in the template, we read it from SSM.
+# This lets you change the desired count at runtime without redeploying the stack:
+#   aws ssm put-parameter --name /delivery/ecs/desired-count --value 4 --overwrite
+# ECS auto scaling will then adjust around this baseline.
+
+Parameters:
+  ClusterName:  { Type: String }
+  ServiceName:  { Type: String }
+  # SSM parameter — value is resolved by CloudFormation at deploy time
+  DesiredCount:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /delivery/ecs/desired-count
+
+Resources:
+
+  # ── SSM Parameter (initial value) ────────────────────────────────────────────
+  DesiredCountParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /delivery/ecs/desired-count
+      Type: String
+      Value: "2"
+
+  # ── Auto Scaling Target ───────────────────────────────────────────────────────
+  ScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MinCapacity: 1
+      MaxCapacity: 10
+      ResourceId: !Sub service/${ClusterName}/${ServiceName}
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  # ── CPU Target Tracking ───────────────────────────────────────────────────────
+  # Scale OUT when average CPU > 60% — adds tasks automatically
+  # Scale IN  when CPU drops back   — removes tasks after ScaleInCooldown
+  CpuScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: cpu-target-tracking
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        TargetValue: 60.0       # maintain average CPU at 60%
+        ScaleOutCooldown: 60    # wait 60s before scaling out again
+        ScaleInCooldown: 300    # wait 300s before scaling in — conservative to avoid flapping
+
+  # ── Memory Target Tracking (optional — add both CPU + Memory for tighter control)
+  MemoryScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: memory-target-tracking
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageMemoryUtilization
+        TargetValue: 70.0
+        ScaleOutCooldown: 60
+        ScaleInCooldown: 300

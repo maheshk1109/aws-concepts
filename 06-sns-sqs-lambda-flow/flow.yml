@@ -1,0 +1,95 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: |
+  Complete flow: Spring publishes to SNS → SQS receives → Lambda processes
+
+  ┌──────────────────────┐
+  │  Spring Boot Service  │  OrderEventPublisher.publish(event)
+  └──────────┬───────────┘
+             │ SnsTemplate.send()
+             ▼
+  ┌──────────────────────┐
+  │   SNS: order-events  │
+  └──────────┬───────────┘
+             │ subscription (RawMessageDelivery=true)
+             ▼
+  ┌──────────────────────┐
+  │   SQS: order-queue   │  buffers messages, retries on failure
+  └──────────┬───────────┘
+             │ event source mapping (BatchSize=10)
+             ▼
+  ┌──────────────────────┐
+  │  Lambda: order-proc  │  OrderSqsHandler — ReportBatchItemFailures
+  └──────────┬───────────┘
+             │ on failure
+             ▼
+  ┌──────────────────────┐
+  │   SQS: order-dlq     │  after maxReceiveCount=3
+  └──────────────────────┘
+
+Resources:
+
+  OrderEventsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: order-events
+
+  OrderDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: order-dlq
+
+  OrderQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: order-queue
+      VisibilityTimeout: 90
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderDLQ.Arn
+        maxReceiveCount: 3
+
+  OrderQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref OrderQueue]
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: { Service: sns.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: !GetAtt OrderQueue.Arn
+            Condition:
+              ArnEquals: { aws:SourceArn: !Ref OrderEventsTopic }
+
+  OrderQueueSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref OrderEventsTopic
+      Protocol: sqs
+      Endpoint: !GetAtt OrderQueue.Arn
+      RawMessageDelivery: true
+
+  OrderProcessorFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: order-processor
+      Runtime: java21
+      Handler: com.example.lambda.OrderSqsHandler::handleRequest
+      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/lambda-execution-role
+      MemorySize: 512
+      Timeout: 30
+      Code:
+        S3Bucket: my-deployment-bucket
+        S3Key: lambda/order-processor.jar
+
+  SQSTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt OrderQueue.Arn
+      FunctionName: !GetAtt OrderProcessorFunction.Arn
+      BatchSize: 10
+      FunctionResponseTypes: [ReportBatchItemFailures]
+
+Outputs:
+  TopicArn:       { Value: !Ref OrderEventsTopic }
+  QueueUrl:       { Value: !Ref OrderQueue }
+  FunctionArn:    { Value: !GetAtt OrderProcessorFunction.Arn }

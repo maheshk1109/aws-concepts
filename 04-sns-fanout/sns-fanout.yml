@@ -1,0 +1,87 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: |
+  SNS Fan-out — one topic delivers to two SQS queues simultaneously
+
+  Flow:
+  ┌─────────────────┐
+  │  Spring Service  │
+  └────────┬────────┘
+           │ publish
+           ▼
+  ┌──────────────────────┐
+  │  SNS: order-events   │
+  └──────┬───────────────┘
+         │ fan-out (parallel, independent)
+         ├──────────────────────────────────────┐
+         ▼                                      ▼
+  ┌──────────────────┐              ┌──────────────────┐
+  │ notification-queue│             │  analytics-queue  │
+  │ (sends email/SMS) │             │ (records metrics) │
+  └──────────────────┘              └──────────────────┘
+
+Resources:
+
+  OrderEventsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: order-events
+
+  NotificationQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: notification-queue
+      VisibilityTimeout: 90
+
+  AnalyticsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: analytics-queue
+      VisibilityTimeout: 90
+
+  # Both queues must allow SNS to send messages — without this policy SNS publish fails
+  NotificationQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref NotificationQueue]
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: { Service: sns.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: !GetAtt NotificationQueue.Arn
+            Condition:
+              ArnEquals: { aws:SourceArn: !Ref OrderEventsTopic }
+
+  AnalyticsQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref AnalyticsQueue]
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: { Service: sns.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: !GetAtt AnalyticsQueue.Arn
+            Condition:
+              ArnEquals: { aws:SourceArn: !Ref OrderEventsTopic }
+
+  NotificationSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref OrderEventsTopic
+      Protocol: sqs
+      Endpoint: !GetAtt NotificationQueue.Arn
+      RawMessageDelivery: true   # delivers raw JSON — no SNS envelope wrapper
+
+  AnalyticsSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref OrderEventsTopic
+      Protocol: sqs
+      Endpoint: !GetAtt AnalyticsQueue.Arn
+      RawMessageDelivery: true
+
+Outputs:
+  TopicArn:              { Value: !Ref OrderEventsTopic }
+  NotificationQueueUrl:  { Value: !Ref NotificationQueue }
+  AnalyticsQueueUrl:     { Value: !Ref AnalyticsQueue }

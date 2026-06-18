@@ -1,0 +1,27 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Parameters:
+  OrderQueueArn: { Type: String }
+
+Resources:
+  BatchFailureFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: batch-failure-handler
+      Runtime: java21
+      Handler: com.example.lambda.BatchFailureHandler::handleRequest
+      Role: !Sub arn:aws:iam::${AWS::AccountId}:role/lambda-execution-role
+      MemorySize: 512
+      Timeout: 30
+      Code:
+        S3Bucket: my-deployment-bucket
+        S3Key: lambda/batch-failure-handler.jar
+
+  SQSTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !Ref OrderQueueArn
+      FunctionName: !GetAtt BatchFailureFunction.Arn
+      BatchSize: 10
+      FunctionResponseTypes:
+        - ReportBatchItemFailures       # key setting — enables partial batch failure
+      BisectBatchOnFunctionError: true  # splits batch in half to isolate bad message faster

@@ -1,0 +1,101 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: |
+  ECS service behind ALB — private subnets, locked security groups, health check
+
+  Architecture:
+  Internet → ALB (public subnets) → ECS Tasks (private subnets) → RDS (private)
+             port 80                  port 8080
+             SG: 0.0.0.0/0            SG: allow 8080 from ALB SG only
+
+Parameters:
+  VpcId:          { Type: AWS::EC2::VPC::Id }
+  PublicSubnets:  { Type: List<AWS::EC2::Subnet::Id> }
+  PrivateSubnets: { Type: List<AWS::EC2::Subnet::Id> }
+  TaskDefinitionArn: { Type: String }
+
+Resources:
+
+  # ── Security Groups ───────────────────────────────────────────────────────────
+  AlbSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ALB — allow HTTP from internet
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+  AppSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: App — allow traffic only from ALB
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref AlbSG   # locked — only ALB can reach tasks
+
+  # ── ALB ──────────────────────────────────────────────────────────────────────
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Scheme: internet-facing
+      Subnets: !Ref PublicSubnets
+      SecurityGroups: [!Ref AlbSG]
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VpcId
+      Port: 8080
+      Protocol: HTTP
+      TargetType: ip                    # required for Fargate (awsvpc mode)
+      HealthCheckPath: /actuator/health
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3        # task marked unhealthy after 3 failed checks
+
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  # ── ECS Cluster + Service ─────────────────────────────────────────────────────
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: delivery-cluster
+
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: Listener
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinitionArn
+      DesiredCount: 2
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: !Ref PrivateSubnets      # tasks in private subnets — no public IP
+          SecurityGroups: [!Ref AppSG]
+          AssignPublicIp: DISABLED
+      LoadBalancers:
+        - ContainerName: delivery-app
+          ContainerPort: 8080
+          TargetGroupArn: !Ref TargetGroup
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 50     # allows rolling deploy — keeps 1 task running
+        MaximumPercent: 200           # allows 2x tasks during deploy
+
+Outputs:
+  ALBDns:       { Value: !GetAtt ALB.DNSName }
+  ClusterName:  { Value: !Ref Cluster }
+  ServiceName:  { Value: !GetAtt Service.Name }

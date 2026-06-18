@@ -1,0 +1,34 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: SQS Standard Queue + Dead Letter Queue
+
+# ── Why VisibilityTimeout matters ────────────────────────────────────────────
+# When SQS delivers a message to a consumer, it hides it for VisibilityTimeout seconds.
+# If the consumer doesn't delete (ack) it within that window, SQS re-delivers it.
+#
+# Rule: VisibilityTimeout >= (consumer processing time) * maxReceiveCount
+# Example: consumer takes 30s, maxReceiveCount=3 → set at least 90s
+# If too LOW  → message re-delivers before consumer finishes → duplicates
+# If too HIGH → failed messages take too long to retry
+
+Resources:
+
+  OrderDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: order-dlq
+      MessageRetentionPeriod: 1209600   # 14 days — max time to inspect failed messages
+
+  OrderQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: order-queue
+      VisibilityTimeout: 90             # 30s consumer timeout * 3 retries = 90s
+      MessageRetentionPeriod: 345600    # 4 days
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderDLQ.Arn
+        maxReceiveCount: 3              # after 3 failed deliveries → moves to DLQ
+
+Outputs:
+  OrderQueueUrl:  { Value: !Ref OrderQueue }
+  OrderQueueArn:  { Value: !GetAtt OrderQueue.Arn }
+  OrderDLQArn:    { Value: !GetAtt OrderDLQ.Arn }
